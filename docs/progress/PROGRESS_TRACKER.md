@@ -1,8 +1,10 @@
 # 开发进度追踪
 
-**项目**：Pose拍鸭 后端系统
+**项目**：Pose拍鸭
 **更新时间**：2025年5月
-**技术栈**：Next.js 14 + Fastify 4 + PostgreSQL 16 + Redis 7 + Prisma 5
+**技术栈**：
+- **Android**：Kotlin + Jetpack Compose + CameraX + Hilt + Room + Retrofit + Coil
+- **后端**：Next.js 14 + Fastify 4 + PostgreSQL 16 + Redis 7 + Prisma 5
 
 ---
 
@@ -10,7 +12,12 @@
 
 | 模块 | 状态 | 完成度 | 说明 |
 |------|------|--------|------|
-| 项目基础结构 | ✅ 完成 | 100% | pnpm 工作区 + Docker |
+| Android 工程基础结构 | ✅ 完成 | 100% | Gradle + 依赖版本目录 |
+| Android 数据层 | ✅ 完成 | 100% | Room + Retrofit + DataStore |
+| Android 相机 + Pose 叠加 | ✅ 完成 | 100% | CameraX + PoseOverlayView |
+| Android Pose 库 UI | ✅ 完成 | 100% | 底部弹层 + 分类筛选 + 会员锁 |
+| Android 登录页 | ✅ 完成 | 100% | 手机号登录/注册 |
+| 后端基础结构 | ✅ 完成 | 100% | pnpm 工作区 + Docker |
 | 数据库 Schema | ✅ 完成 | 100% | Prisma + PostgreSQL |
 | Fastify API | ✅ 基础完成 | 75% | 核心路由已实现，支付待接入 |
 | Next.js 管理后台 | ✅ 基础完成 | 60% | 只读列表，写操作待实现 |
@@ -23,7 +30,49 @@
 
 ## 已完成
 
-### 基础架构
+### Android 客户端（`android/`）
+
+#### 工程结构
+- [x] Gradle Version Catalog（`gradle/libs.versions.toml`）统一管理所有依赖版本
+- [x] Hilt 依赖注入（`NetworkModule` + `DatabaseModule`）
+- [x] `PoseCameraApp`（@HiltAndroidApp）+ `MainActivity`（enableEdgeToEdge）
+
+#### 数据层
+- [x] **Remote**：`ApiService`（Retrofit）— poses / categories / auth / membership 全部端点
+- [x] **Room**：`PoseEntity` + `PoseDao`（upsert、flow 查询、增量更新时间戳）+ `PoseDatabase`
+- [x] **DataStore**：`UserPreferences`（JWT token、isPremium、lastSyncAt）
+- [x] **PoseRepository**：Room 作为单一真相源，后台同步 API 增量更新
+- [x] **AuthRepository**：登录/注册/会员状态刷新/登出
+
+#### 相机核心（CameraX）
+- [x] `CameraViewModel`：Preview + ImageCapture Use Case，生命周期绑定
+- [x] 翻转前/后置摄像头（`LaunchedEffect` 监听状态自动重绑）
+- [x] 闪光灯三档切换（OFF → ON → AUTO）
+- [x] 九宫格参考线（Compose Canvas 绘制）
+- [x] 拍照保存至系统相册（`MediaStore` + `ContentValues`）
+- [x] 变焦（`setZoomRatio`）/ 曝光（`setExposureCompensationIndex`）接口预留
+
+#### Pose 叠加层（`PoseOverlayView`）
+- [x] WebP 透明图（alpha = 100，约 39%）叠加到相机预览之上
+- [x] **拖动**：`GestureDetector.onScroll` 平移叠加层
+- [x] **捏合缩放**：`ScaleGestureDetector`，范围 0.3x ~ 3.0x
+- [x] **透明度调节**：长按后上下滑动调整 alpha（20~255）
+- [x] **镜像翻转**：前置摄像头自动镜像，Matrix.postScale(-1, 1)
+- [x] Coil 异步加载 overlayUrl → Bitmap（`allowHardware = false`）
+
+#### Pose 库 UI
+- [x] `ModalBottomSheet` 底部弹层，分类 FilterChip 横向切换
+- [x] Pose 缩略图网格（LazyRow），高级 Pose 锁图标 + 绿色「高级」角标
+- [x] 会员锁：非会员点击高级 Pose 跳转登录页
+
+#### 登录页
+- [x] 手机号输入（KeyboardType.Phone，限 11 位）
+- [x] 自动尝试登录，404 时自动注册（一步完成）
+- [x] 加载态 + 错误提示
+
+---
+
+### 基础架构（后端）
 - [x] pnpm monorepo 工程结构（`apps/api`、`apps/admin`）
 - [x] `docker-compose.yml`：PostgreSQL 16 + Redis 7，含健康检查
 - [x] `.env.example`：数据库、JWT、OSS、支付等所有环境变量模板
