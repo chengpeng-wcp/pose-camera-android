@@ -28,6 +28,103 @@ Pose拍鸭是一款以「Pose库丰富」为核心卖点的 Android 相机应用
 
 经综合评估，推荐以下技术栈组合：
 
+## 2.1 前端（Android 客户端）
+
+见第 3、4 章详述。
+
+## 2.2 后端技术栈
+
+### 服务分层架构
+
+| 层级 | 选型 | 职责 |
+|------|------|------|
+| **移动端 API** | Node.js + Fastify | Android 客户端专用 REST API，高性能低开销，Schema 验证内置 |
+| **管理后台** | Next.js (App Router) | Pose 内容管理、用户管理、数据看板，内置 Route Handlers 对接 Fastify |
+| **数据库** | PostgreSQL 16 | 关系型数据库，JSONB 支持灵活的 Pose 元数据存储，事务能力强 |
+| **ORM** | Prisma | 类型安全，两个服务共享同一套 Schema，迁移管理统一 |
+| **图片存储** | 阿里云 OSS | WebP 存储，客户端直接通过 CDN URL 下载，后端不做图片代理 |
+| **CDN** | 阿里云 CDN | 国内节点广，Pose 图片加速分发 |
+| **缓存** | Redis | 缓存 Pose 元数据列表、会员状态，降低数据库压力 |
+| **部署** | Docker + 阿里云 ECS | 两个服务独立容器，Nginx 反向代理统一入口 |
+| **支付** | 微信支付 + 支付宝 | 会员订阅必须支持国内两大支付渠道 |
+
+### 服务职责划分
+
+```
+┌─────────────────────────────────────────────────┐
+│                  Nginx 反向代理                   │
+│   /api/*  →  Fastify (:3001)                    │
+│   /admin/* →  Next.js (:3000)                   │
+└─────────────────────────────────────────────────┘
+         │                        │
+   ┌─────▼──────┐          ┌──────▼──────┐
+   │  Fastify   │          │   Next.js   │
+   │  移动端 API │          │  管理后台   │
+   │  (Android) │          │  (浏览器)   │
+   └─────┬──────┘          └──────┬──────┘
+         └──────────┬─────────────┘
+                    │
+            ┌───────▼────────┐
+            │  PostgreSQL    │
+            │  + Redis       │
+            └────────────────┘
+```
+
+### 核心 API 端点规划（Fastify，供 Android 客户端调用）
+
+```
+GET  /api/v1/poses                 # Pose 列表（支持 category/level/page 筛选）
+GET  /api/v1/poses/updates         # 增量更新接口（?since=timestamp）
+GET  /api/v1/categories            # 分类体系
+POST /api/v1/auth/register         # 注册
+POST /api/v1/auth/login            # 登录
+GET  /api/v1/membership/status     # 会员状态查询
+POST /api/v1/membership/subscribe  # 开通会员
+```
+
+### 管理后台功能（Next.js App Router）
+
+```
+/admin/poses          # Pose 内容管理（上传/编辑/排序/上下线）
+/admin/categories     # 分类管理
+/admin/users          # 用户列表与会员状态
+/admin/dashboard      # 数据看板（DAU、会员转化率等）
+```
+
+### PostgreSQL 核心数据表
+
+```sql
+-- Pose 元数据表
+CREATE TABLE poses (
+    id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    category      VARCHAR(50)  NOT NULL,
+    subcategory   VARCHAR(50),
+    level         VARCHAR(10)  NOT NULL CHECK (level IN ('basic', 'premium')),
+    thumbnail_url TEXT         NOT NULL,
+    overlay_url   TEXT         NOT NULL,
+    tags          TEXT[]       DEFAULT '{}',
+    sort_order    INTEGER      DEFAULT 0,
+    is_premium    BOOLEAN      DEFAULT FALSE,
+    created_at    TIMESTAMPTZ  DEFAULT NOW(),
+    updated_at    TIMESTAMPTZ  DEFAULT NOW()
+);
+
+-- 用户表
+CREATE TABLE users (
+    id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    phone         VARCHAR(20)  UNIQUE NOT NULL,
+    created_at    TIMESTAMPTZ  DEFAULT NOW()
+);
+
+-- 会员订阅表
+CREATE TABLE memberships (
+    id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id       UUID         REFERENCES users(id),
+    expires_at    TIMESTAMPTZ  NOT NULL,
+    created_at    TIMESTAMPTZ  DEFAULT NOW()
+);
+```
+
 # 3. 相机核心方案：CameraX
 
 ## 3.1 方案对比
