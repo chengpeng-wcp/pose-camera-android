@@ -1,0 +1,51 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Pose {
+  id           String   @id @default(uuid()) @db.Uuid
+  category     String   @db.VarChar(50)
+  subcategory  String?  @db.VarChar(50)
+  level        Level    @default(BASIC)
+  thumbnailUrl String
+  overlayUrl   String
+  tags         String[]
+  sortOrder    Int      @default(0)
+  isPremium    Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([category, level])
+  @@index([updatedAt])
+  @@map("poses")
+}
+
+model User {
+  id          String       @id @default(uuid()) @db.Uuid
+  phone       String       @unique @db.VarChar(20)
+  createdAt   DateTime     @default(now())
+  memberships Membership[]
+
+  @@map("users")
+}
+
+model Membership {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id])
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("memberships")
+}
+
+enum Level {
+  BASIC
+  PREMIUM
+}
