@@ -22,20 +22,25 @@ class PoseOverlayView @JvmOverloads constructor(
 
     var offsetX = 0f
     var offsetY = 0f
+    // Pose images should not be scaled by pinch gestures (camera zoom handles scaling)
     var scaleFactor = 1f
     var isMirrored = false
 
     private var isLongPressDragging = false
     private var lastTouchY = 0f
 
-    private val scaleDetector = ScaleGestureDetector(context,
+    /** 叠在预览上时会拦截触摸；双指捏合由此转发给相机变焦。 */
+    var onPinchZoom: ((Float) -> Unit)? = null
+
+    private val scaleDetector = ScaleGestureDetector(
+        context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                scaleFactor = (scaleFactor * detector.scaleFactor).coerceIn(0.3f, 3.0f)
-                invalidate()
+                onPinchZoom?.invoke(detector.scaleFactor)
                 return true
             }
-        })
+        },
+    )
 
     private val gestureDetector = GestureDetector(context,
         object : GestureDetector.SimpleOnGestureListener() {
@@ -98,6 +103,7 @@ class PoseOverlayView @JvmOverloads constructor(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         scaleDetector.onTouchEvent(event)
+        if (scaleDetector.isInProgress) return true
 
         if (isLongPressDragging) {
             when (event.action) {
@@ -111,9 +117,9 @@ class PoseOverlayView @JvmOverloads constructor(
                     isLongPressDragging = false
                 }
             }
-        } else {
-            gestureDetector.onTouchEvent(event)
+            return true
         }
+        gestureDetector.onTouchEvent(event)
         return true
     }
 }
