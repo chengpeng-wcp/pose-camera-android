@@ -1,9 +1,16 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.hilt)
     alias(libs.plugins.ksp)
+}
+
+val localProperties = Properties().apply {
+    val f = rootProject.layout.projectDirectory.file("local.properties").asFile
+    if (f.exists()) f.inputStream().use { load(it) }
 }
 
 android {
@@ -24,9 +31,20 @@ android {
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            buildConfigField("boolean", "USE_LOCAL_POSE_ASSETS", "false")
         }
         debug {
-            buildConfigField("String", "BASE_URL", "\"http://10.0.2.2:3001/\"")
+            // 默认真机 USB + adb reverse tcp:3001。模拟器直连电脑主机：在 android/local.properties 写 pose.debug.baseUrl=http://10.0.2.2:3001/
+            val fromFile = localProperties.getProperty("pose.debug.baseUrl")?.trim()?.takeIf { it.isNotEmpty() }
+            val base = (fromFile ?: "http://127.0.0.1:3001/").let { if (it.endsWith("/")) it else "$it/" }
+            buildConfigField("String", "BASE_URL", "\"$base\"")
+            // 不接 OSS / 后端时用内置示例图。关闭：local.properties 写 pose.debug.localPoses=false
+            val localPoses = localProperties.getProperty("pose.debug.localPoses")?.trim()?.lowercase()
+            val useLocal = when (localPoses) {
+                "false", "0", "no" -> false
+                else -> true
+            }
+            buildConfigField("boolean", "USE_LOCAL_POSE_ASSETS", "$useLocal")
         }
     }
 

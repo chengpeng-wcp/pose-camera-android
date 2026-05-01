@@ -1,7 +1,7 @@
 # 开发进度追踪
 
 **项目**：Pose拍鸭
-**更新时间**：2025年5月
+**更新时间**：2026年5月
 **技术栈**：
 - **Android**：Kotlin + Jetpack Compose + CameraX + Hilt + Room + Retrofit + Coil
 - **后端**：Next.js 14 + Fastify 4 + PostgreSQL 16 + Redis 7 + Prisma 5
@@ -12,7 +12,7 @@
 
 | 模块 | 状态 | 完成度 | 说明 |
 |------|------|--------|------|
-| Android 工程基础结构 | ✅ 完成 | 100% | Gradle + 依赖版本目录 |
+| Android 工程基础结构 | ✅ 完成 | 100% | Gradle + Version Catalog + Debug 联调配置 |
 | Android 数据层 | ✅ 完成 | 100% | Room + Retrofit + DataStore |
 | Android 相机 + Pose 叠加 | ✅ 完成 | 100% | CameraX + PoseOverlayView |
 | Android Pose 库 UI | ✅ 完成 | 100% | 底部弹层 + 分类筛选 + 会员锁 |
@@ -35,7 +35,16 @@
 #### 工程结构
 - [x] Gradle Version Catalog（`gradle/libs.versions.toml`）统一管理所有依赖版本
 - [x] Hilt 依赖注入（`NetworkModule` + `DatabaseModule`）
+- [x] `applicationId` / namespace：`com.pose.camera`
 - [x] `PoseCameraApp`（@HiltAndroidApp）+ `MainActivity`（enableEdgeToEdge）
+- [x] Compose Navigation：`AppNavigation`（`Routes.CAMERA` / `Routes.LOGIN`）
+
+#### 本地调试（不接后端 / 真机联调）
+- [x] 联调说明文档：`docs/development/LOCAL_DEBUG.md`（adb reverse、`local.properties`、日志标签）
+- [x] Debug `BuildConfig`：`BASE_URL`（默认 `http://127.0.0.1:3001/`，可由 `android/local.properties` 的 `pose.debug.baseUrl` 覆盖）
+- [x] Debug 可选内置 Pose：`USE_LOCAL_POSE_ASSETS`（默认 true；`pose.debug.localPoses=false` 关闭），`LocalPoseDevSeed` + `drawable-nodpi` 示例图写入 Room，便于离线看图库
+- [x] Debug 合并 `src/debug/AndroidManifest.xml`：`usesCleartextTraffic`（仅本地 HTTP）
+- [x] `android/local.properties.example`：模拟器 `10.0.2.2` 等示例
 
 #### 数据层
 - [x] **Remote**：`ApiService`（Retrofit）— poses / categories / auth / membership 全部端点
@@ -49,7 +58,7 @@
 - [x] 翻转前/后置摄像头（`LaunchedEffect` 监听状态自动重绑）
 - [x] 闪光灯三档切换（OFF → ON → AUTO）
 - [x] 九宫格参考线（Compose Canvas 绘制）
-- [x] 拍照保存至系统相册（`MediaStore` + `ContentValues`）
+- [x] 拍照保存至相册目录 **Pictures/PoseCamera**（`MediaStore` + `ContentValues`）
 - [x] 变焦（`setZoomRatio`）/ 曝光（`setExposureCompensationIndex`）接口预留
 
 #### Pose 叠加层（`PoseOverlayView`）
@@ -74,16 +83,17 @@
 
 ### 基础架构（后端）
 - [x] pnpm monorepo 工程结构（`apps/api`、`apps/admin`）
-- [x] `docker-compose.yml`：PostgreSQL 16 + Redis 7，含健康检查
+- [x] `docker-compose.yml`：PostgreSQL 16（宿主机端口 **5433** → 容器 5432）+ Redis 7（6379），含健康检查
 - [x] `.env.example`：数据库、JWT、OSS、支付等所有环境变量模板
 - [x] `.npmrc`：`shamefully-hoist=true` 确保 Prisma Client 在 monorepo 中正确解析
 
-### 数据库层（`prisma/schema.prisma`）
+### 数据库层（`prisma/schema.prisma` + `prisma/migrations/`）
 - [x] `Pose` 表：category / subcategory / level / thumbnailUrl / overlayUrl / tags / sortOrder / isPremium
 - [x] `User` 表：phone（唯一索引）
 - [x] `Membership` 表：userId 外键 + expiresAt
 - [x] 枚举 `Level`：BASIC / PREMIUM
 - [x] 索引优化：`(category, level)`、`updatedAt`、`userId`
+- [x] 初始迁移：`prisma/migrations/20260501022850_init/`（与当前 Schema 对齐）
 
 ### Fastify API（`apps/api`）
 
@@ -155,8 +165,13 @@
 
 ```
 pose-camera-android/
+├── android/                   # Android 客户端（Kotlin + Compose）
+│   ├── app/src/main/java/com/pose/camera/...
+│   ├── local.properties.example
+│   └── gradle/libs.versions.toml
 ├── prisma/
-│   └── schema.prisma          # 数据库 Schema（Pose / User / Membership）
+│   ├── schema.prisma          # 数据库 Schema（Pose / User / Membership）
+│   └── migrations/            # Prisma 迁移（含 init）
 ├── apps/
 │   ├── api/                   # Fastify REST API（Android 客户端）
 │   │   └── src/
@@ -181,7 +196,9 @@ pose-camera-android/
 ├── pnpm-workspace.yaml
 └── docs/
     ├── development/
-    │   └── TECHNICAL_DESIGN.md
+    │   ├── TECHNICAL_DESIGN.md
+    │   └── LOCAL_DEBUG.md       # 本地联调（Docker 端口、adb、Android Debug 开关）
+    ├── ui-screenshots/          # UI / 流程配图（非代码交付）
     └── progress/
         └── PROGRESS_TRACKER.md  ← 本文件
 ```
@@ -190,26 +207,29 @@ pose-camera-android/
 
 ## 快速启动
 
+详见 **`docs/development/LOCAL_DEBUG.md`**（Android `adb reverse`、`local.properties`、Debug 内置 Pose 等）。以下为后端最短路径：
+
 ```bash
-# 1. 启动基础设施
-docker-compose up -d
+# 1. 启动基础设施（Postgres 在本机 5433，Redis 6379）
+docker compose up -d
 
 # 2. 复制环境变量
-cp .env.example .env  # 填写 JWT_SECRET 等配置
+cp .env.example .env  # DATABASE_URL 需指向 5433；填写 JWT_SECRET 等
 
 # 3. 安装依赖
 pnpm install
 
-# 4. 初始化数据库
+# 4. 生成 Client 并迁移
+pnpm db:generate
 pnpm db:migrate
 
 # 5. 启动 API
-pnpm api:dev      # http://localhost:3001
+pnpm api:dev      # 默认 http://0.0.0.0:3001
 
-# 6. 启动管理后台
+# 6. 启动管理后台（可选）
 pnpm admin:dev    # http://localhost:3000
 ```
 
 ---
 
-*最后更新：2025-05-01*
+*最后更新：2026-05-01*

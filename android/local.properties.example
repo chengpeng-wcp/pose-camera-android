@@ -1,0 +1,10 @@
+# 复制为 android/local.properties（勿把 local.properties 提交到 Git）
+#
+# 可选：覆盖 debug API 根地址（可不带末尾 /，构建会自动补）
+# 模拟器直连电脑主机（不经 adb reverse）：
+# pose.debug.baseUrl=http://10.0.2.2:3001/
+#
+# 默认 http://127.0.0.1:3001/ 适用于真机 + adb reverse tcp:3001 tcp:3001
+#
+# 不接后端、不要内置示例 Pose 时（强制走接口）：
+# pose.debug.localPoses=false

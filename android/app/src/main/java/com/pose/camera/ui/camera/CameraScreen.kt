@@ -2,6 +2,7 @@ package com.pose.camera.ui.camera
 
 import android.Manifest
 import android.view.View
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
@@ -123,8 +124,17 @@ fun CameraScreen(
         // Bottom bar
         BottomBar(
             isCapturing = uiState.isCapturing,
+            cameraReady = uiState.isCameraReady,
             hasPose = uiState.selectedPose != null,
-            onCapture = { viewModel.capturePhoto(context) {} },
+            onCapture = {
+                viewModel.capturePhoto(context) { ok ->
+                    Toast.makeText(
+                        context,
+                        if (ok) "已保存到相册「Pictures/PoseCamera」" else "拍照失败，请看 Logcat: PoseCamera",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            },
             onOpenLibrary = viewModel::toggleLibrary,
             onClearPose = { viewModel.selectPose(null) },
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding(),
@@ -135,7 +145,7 @@ fun CameraScreen(
             ModalBottomSheet(
                 onDismissRequest = viewModel::toggleLibrary,
                 containerColor = Color(0xFF1E1E1E),
-                sheetState = rememberModalBottomSheetState(skipPartialExpansion = true),
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             ) {
                 PoseLibraryContent(
                     categories = uiState.categories,
@@ -185,6 +195,7 @@ private fun TopBar(
 @Composable
 private fun BottomBar(
     isCapturing: Boolean,
+    cameraReady: Boolean,
     hasPose: Boolean,
     onCapture: () -> Unit,
     onOpenLibrary: () -> Unit,
@@ -212,7 +223,7 @@ private fun BottomBar(
                 .size(72.dp)
                 .clip(CircleShape)
                 .background(Color.White)
-                .clickable(enabled = !isCapturing, onClick = onCapture),
+                .clickable(enabled = !isCapturing && cameraReady, onClick = onCapture),
             contentAlignment = Alignment.Center,
         ) {
             Box(
@@ -259,40 +270,75 @@ private fun PoseLibraryContent(
     onLockedPoseTapped: () -> Unit,
 ) {
     var selectedCategory by remember(categories) {
-        mutableStateOf(categories.firstOrNull() ?: "")
+        mutableStateOf(categories.firstOrNull().orEmpty())
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        LazyRow(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(categories) { cat ->
-                FilterChip(
-                    selected = cat == selectedCategory,
-                    onClick = { selectedCategory = cat },
-                    label = { Text(cat, fontSize = 13.sp) },
-                )
+    val chipColors = FilterChipDefaults.filterChipColors(
+        labelColor = Color.White,
+        selectedLabelColor = Color.White,
+        containerColor = Color(0xFF333333),
+        selectedContainerColor = Color(0xFF4CAF50),
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 260.dp)
+            .navigationBarsPadding(),
+    ) {
+        if (categories.isEmpty()) {
+            Text(
+                text = "暂无 Pose 数据。\n" +
+                    "请确认：电脑已运行 API；手机已 adb reverse；\n" +
+                    "数据库有 poses 记录。打开本抽屉时会自动再同步一次。\n" +
+                    "看 Logcat 过滤标签：PoseCamera",
+                color = Color.White.copy(alpha = 0.9f),
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+            )
+        } else {
+            LazyRow(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(categories) { cat ->
+                    FilterChip(
+                        selected = cat == selectedCategory,
+                        onClick = { selectedCategory = cat },
+                        label = { Text(cat, fontSize = 13.sp) },
+                        colors = chipColors,
+                    )
+                }
             }
-        }
 
-        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
 
-        val poses = posesByCategory[selectedCategory] ?: emptyList()
-        LazyRow(
-            modifier = Modifier.padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            items(poses, key = { it.id }) { pose ->
-                PoseThumbnailItem(
-                    pose = pose,
-                    isUnlocked = isPremium || !pose.isPremium,
-                    onSelect = { if (isPremium || !pose.isPremium) onSelectPose(pose) else onLockedPoseTapped() },
+            val poses = posesByCategory[selectedCategory].orEmpty()
+            if (poses.isEmpty()) {
+                Text(
+                    text = "「$selectedCategory」下暂无模板",
+                    color = Color.White.copy(alpha = 0.75f),
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
                 )
+            } else {
+                LazyRow(
+                    modifier = Modifier.padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(poses, key = { it.id }) { pose ->
+                        PoseThumbnailItem(
+                            pose = pose,
+                            isUnlocked = isPremium || !pose.isPremium,
+                            onSelect = { if (isPremium || !pose.isPremium) onSelectPose(pose) else onLockedPoseTapped() },
+                        )
+                    }
+                }
             }
-        }
 
-        Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(16.dp))
+        }
     }
 }
 

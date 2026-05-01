@@ -2,7 +2,10 @@ package com.pose.camera.ui.camera
 
 import android.content.ContentValues
 import android.content.Context
+import android.os.Build
+import android.os.Environment
 import android.provider.MediaStore
+import android.util.Log
 import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -28,6 +31,7 @@ data class CameraUiState(
     val categories: List<String> = emptyList(),
     val posesByCategory: Map<String, List<Pose>> = emptyMap(),
     val isCapturing: Boolean = false,
+    val isCameraReady: Boolean = false,
 )
 
 @HiltViewModel
@@ -35,6 +39,10 @@ class CameraViewModel @Inject constructor(
     private val poseRepository: PoseRepository,
     private val userPreferences: UserPreferences,
 ) : ViewModel() {
+
+    companion object {
+        private const val TAG = "PoseCamera"
+    }
 
     private val _uiState = MutableStateFlow(CameraUiState())
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
@@ -64,6 +72,7 @@ class CameraViewModel @Inject constructor(
     }
 
     fun bindCamera(previewView: PreviewView, lifecycleOwner: LifecycleOwner) {
+        _uiState.update { it.copy(isCameraReady = false) }
         val future = ProcessCameraProvider.getInstance(previewView.context)
         future.addListener({
             val provider = future.get()
@@ -84,30 +93,54 @@ class CameraViewModel @Inject constructor(
             runCatching {
                 provider.unbindAll()
                 camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                _uiState.update { it.copy(isCameraReady = true) }
+                Log.d(TAG, "Camera bound, imageCapture ready")
+            }.onFailure { e ->
+                imageCapture = null
+                Log.e(TAG, "bindToLifecycle failed", e)
+                _uiState.update { it.copy(isCameraReady = false) }
             }
         }, ContextCompat.getMainExecutor(previewView.context))
     }
 
     fun capturePhoto(context: Context, onResult: (Boolean) -> Unit) {
-        val capture = imageCapture ?: return
+        val capture = imageCapture
+        if (capture == null) {
+            Log.w(TAG, "capturePhoto: imageCapture is null (camera not ready yet)")
+            onResult(false)
+            return
+        }
         _uiState.update { it.copy(isCapturing = true) }
 
+        val contentValues = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "POSE_${System.currentTimeMillis()}.jpg")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(
+                    MediaStore.Images.Media.RELATIVE_PATH,
+                    "${Environment.DIRECTORY_PICTURES}/PoseCamera",
+                )
+            }
+        }
         val outputOptions = ImageCapture.OutputFileOptions.Builder(
             context.contentResolver,
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, "POSE_${System.currentTimeMillis()}.jpg")
-                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            },
+            contentValues,
         ).build()
 
         capture.takePicture(outputOptions, ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    Log.d(TAG, "Photo saved: ${output.savedUri}")
                     _uiState.update { it.copy(isCapturing = false) }
                     onResult(true)
                 }
                 override fun onError(e: ImageCaptureException) {
+                    Log.e(
+                        TAG,
+                        "takePicture failed code=${e.imageCaptureError} msg=${e.message}",
+                        e,
+                    )
                     _uiState.update { it.copy(isCapturing = false) }
                     onResult(false)
                 }
@@ -127,7 +160,20 @@ class CameraViewModel @Inject constructor(
     }
 
     fun toggleGrid() = _uiState.update { it.copy(showGrid = !it.showGrid) }
-    fun toggleLibrary() = _uiState.update { it.copy(showLibrary = !it.showLibrary) }
+
+    fun toggleLibrary() {
+        val willShow = !_uiState.value.showLibrary
+        _uiState.update { it.copy(showLibrary = willShow) }
+        if (willShow) {
+            val s = _uiState.value
+            val poseCount = s.posesByCategory.values.sumOf { it.size }
+            Log.d(TAG, "Pose library open: categories=${s.categories.size} poses=$poseCount")
+            viewModelScope.launch {
+                runCatching { poseRepository.syncPoses() }
+                    .onFailure { Log.e(TAG, "sync on library open failed", it) }
+            }
+        }
+    }
     fun selectPose(pose: Pose?) = _uiState.update { it.copy(selectedPose = pose, showLibrary = false) }
     fun canSelectPose(pose: Pose) = !pose.isPremium || _uiState.value.isPremium
 

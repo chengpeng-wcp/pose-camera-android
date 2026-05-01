@@ -1,3 +1,8 @@
+android/.gradle-tmp/
+android/.gradle/
+android/**/build/
+android/local.properties
+
 node_modules/
 .env
 .env.local
