@@ -56,10 +56,10 @@ private val Lime = Color(0xFFC0FF3E)
 private val BadgeBasic = Color(0xFF2196F3)
 
 private fun tabEmoji(tabId: String) = when (tabId) {
-    "scene" -> "🏠"
-    "style" -> "👤"
-    "shot" -> "🎬"
-    "people" -> "👥"
+    "scene" -> "🤸"
+    "style" -> "🧍"
+    "shot" -> "📐"
+    "people" -> "👫"
     else -> "◆"
 }
 
