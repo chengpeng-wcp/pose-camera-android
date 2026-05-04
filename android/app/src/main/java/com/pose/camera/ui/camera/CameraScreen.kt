@@ -14,6 +14,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -276,6 +277,18 @@ fun CameraScreen(
                 .padding(top = 52.dp, end = 6.dp, bottom = 120.dp),
         )
 
+        VerticalZoomSlider(
+            zoomRatio = uiState.zoomRatio,
+            minZoom = uiState.minZoomRatio,
+            maxZoom = uiState.maxZoomRatio,
+            onZoomChange = viewModel::requestContinuousZoom,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 8.dp, bottom = 138.dp)
+                .height(160.dp),
+        )
+
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -362,6 +375,8 @@ private fun CameraTopBar(
     }
 }
 
+private val LogoLime = Color(0xFFC8F53E)
+
 @Composable
 private fun BrandLogoPill(modifier: Modifier = Modifier) {
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
@@ -371,26 +386,30 @@ private fun BrandLogoPill(modifier: Modifier = Modifier) {
             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
                     text = "Pose",
+                    color = LogoLime,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                Text(
+                    text = "拍",
                     color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.ExtraBold,
                 )
                 Text(
                     text = "鸭",
                     color = UiYellow,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.ExtraBold,
                 )
                 Text(
-                    text = "📷",
+                    text = " 📷",
                     fontSize = 13.sp,
-                    modifier = Modifier.padding(start = 2.dp),
                 )
             }
         }
@@ -779,6 +798,61 @@ private fun AlbumGlyphIcon() {
                 style = Stroke(width = 1.2.dp.toPx()),
             )
         }
+    }
+}
+
+@Composable
+private fun VerticalZoomSlider(
+    zoomRatio: Float,
+    minZoom: Float,
+    maxZoom: Float,
+    onZoomChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val maxLabel = if (maxZoom >= 10f) maxZoom.toInt().toString() else "%.1f".format(maxZoom)
+    val fraction = fractionFromZoom(zoomRatio, minZoom, maxZoom)
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Canvas(
+            modifier = Modifier
+                .width(28.dp)
+                .weight(1f)
+                .pointerInput(minZoom, maxZoom) {
+                    detectDragGestures { change, _ ->
+                        val f = 1f - (change.position.y / size.height.toFloat()).coerceIn(0f, 1f)
+                        val a = ln(minZoom.coerceAtLeast(0.05f))
+                        val b = ln(maxZoom.coerceAtLeast(minZoom * 1.01f))
+                        onZoomChange(exp(a + f * (b - a)))
+                        change.consume()
+                    }
+                },
+        ) {
+            val cx = size.width / 2f
+            drawLine(
+                color = Color.White.copy(alpha = 0.35f),
+                start = Offset(cx, 0f),
+                end = Offset(cx, size.height),
+                strokeWidth = 2.dp.toPx(),
+            )
+            val thumbY = ((1f - fraction) * size.height).coerceIn(
+                10.dp.toPx(),
+                size.height - 10.dp.toPx(),
+            )
+            drawCircle(
+                color = UiYellow,
+                radius = 10.dp.toPx(),
+                center = Offset(cx, thumbY),
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = maxLabel,
+            color = Color.White,
+            fontSize = 11.sp,
+        )
     }
 }
 
