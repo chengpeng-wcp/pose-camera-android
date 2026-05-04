@@ -86,6 +86,7 @@ fun AlbumScreen(
                 items(uiState.items, key = { it.absolutePath }) { file ->
                     AlbumThumbCell(
                         file = file,
+                        hasLive = viewModel.hasLivePhoto(file),
                         selectionMode = uiState.selectionMode,
                         selected = file.absolutePath in uiState.selectedPaths,
                         onClick = {
@@ -134,7 +135,7 @@ fun AlbumScreen(
                     val n = viewModel.exportFiles(targets)
                     Toast.makeText(
                         context,
-                        if (n > 0) "已保存 $n 张到系统相册「Pictures/PoseCamera」" else "保存失败",
+                        if (n > 0) "已保存 $n 项到系统相册（图片/实况视频）" else "保存失败",
                         Toast.LENGTH_SHORT,
                     ).show()
                 },
@@ -204,6 +205,7 @@ private fun AlbumTopBar(
 @Composable
 private fun AlbumThumbCell(
     file: File,
+    hasLive: Boolean,
     selectionMode: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
@@ -220,6 +222,20 @@ private fun AlbumThumbCell(
             contentDescription = null,
             modifier = Modifier.fillMaxSize(),
         )
+        if (hasLive && !selectionMode) {
+            Text(
+                text = "实况",
+                color = Color.White,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+            )
+        }
         if (selectionMode) {
             Box(
                 modifier = Modifier

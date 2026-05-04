@@ -1,6 +1,8 @@
 package com.pose.camera.ui.camera
 
 import android.Manifest
+import android.graphics.Bitmap
+import android.util.Log
 import android.view.View
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,26 +26,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,7 +66,10 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.imageLoader
+import coil.network.HttpException
+import coil.request.ErrorResult
 import coil.request.ImageRequest
+import coil.request.ImageResult
 import com.pose.camera.domain.model.Pose
 import kotlin.math.abs
 import kotlin.math.exp
@@ -84,11 +80,11 @@ private val UiYellow = Color(0xFFFFD740)
 private val ZoomChipSelectedBg = Color(0xFF424242)
 private val ZoomChipUnselected = Color.White
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CameraScreen(
     onNavigateToLogin: () -> Unit,
     onNavigateToAlbum: () -> Unit,
+    onNavigateToPoseLibrary: () -> Unit,
     onOpenMenu: () -> Unit = {},
     viewModel: CameraViewModel = hiltViewModel(),
 ) {
@@ -112,28 +108,8 @@ fun CameraScreen(
         permissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
-    LaunchedEffect(uiState.isFrontCamera, uiState.useUltraWideBack) {
+    LaunchedEffect(uiState.isFrontCamera, uiState.useUltraWideBack, uiState.livePhotoUiOn) {
         previewViewRef.value?.let { pv -> viewModel.bindCamera(pv, lifecycleOwner) }
-    }
-
-    LaunchedEffect(uiState.selectedPose?.id) {
-        val pose = uiState.selectedPose
-        val overlay = overlayViewRef.value ?: return@LaunchedEffect
-        if (pose == null) {
-            overlay.clearBitmap()
-            return@LaunchedEffect
-        }
-        val result = context.imageLoader.execute(
-            ImageRequest.Builder(context).data(pose.overlayUrl).allowHardware(false).build(),
-        )
-        result.drawable?.toBitmap()?.let { overlay.setBitmap(it) }
-    }
-
-    LaunchedEffect(uiState.isFrontCamera) {
-        overlayViewRef.value?.let {
-            it.isMirrored = uiState.isFrontCamera
-            it.invalidate()
-        }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(UiBlack)) {
@@ -214,6 +190,60 @@ fun CameraScreen(
                 modifier = Modifier.fillMaxSize(),
             )
 
+            LaunchedEffect(
+                uiState.selectedPose?.id,
+                uiState.selectedPose?.thumbnailUrl,
+                uiState.selectedPose?.overlayUrl,
+                overlayViewRef.value,
+            ) {
+                val pose = uiState.selectedPose
+                val overlay = overlayViewRef.value ?: return@LaunchedEffect
+                if (pose == null) {
+                    overlay.clearBitmap()
+                    return@LaunchedEffect
+                }
+                suspend fun loadToOverlay(data: String): Pair<Bitmap?, ImageResult> {
+                    val r = context.imageLoader.execute(
+                        ImageRequest.Builder(context).data(data).allowHardware(false).build(),
+                    )
+                    return r.drawable?.toBitmap() to r
+                }
+                val thumb = pose.thumbnailUrl
+                if (thumb.isBlank()) {
+                    Log.w("PoseCamera", "camera overlay: thumbnailUrl is blank for pose id=${pose.id}")
+                    overlay.clearBitmap()
+                    return@LaunchedEffect
+                }
+                var (bmp, result) = loadToOverlay(thumb)
+                if (bmp == null && result is ErrorResult) {
+                    val code = (result.throwable as? HttpException)?.response?.code
+                    Log.w(
+                        "PoseCamera",
+                        "camera overlay: thumbnail failed ($thumb) code=$code, try overlay",
+                        result.throwable,
+                    )
+                    val fallback = pose.overlayUrl
+                    if (fallback.isNotBlank() && fallback != thumb) {
+                        val second = loadToOverlay(fallback)
+                        bmp = second.first
+                        result = second.second
+                    }
+                }
+                if (bmp != null) {
+                    overlay.setBitmap(bmp)
+                } else if (result is ErrorResult) {
+                    Log.w("PoseCamera", "camera overlay load failed (no fallback)", result.throwable)
+                    overlay.clearBitmap()
+                }
+            }
+
+            LaunchedEffect(uiState.isFrontCamera) {
+                overlayViewRef.value?.let {
+                    it.isMirrored = uiState.isFrontCamera
+                    it.invalidate()
+                }
+            }
+
             if (uiState.showGrid) GridOverlay()
         } else {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -280,33 +310,18 @@ fun CameraScreen(
                 cameraReady = uiState.isCameraReady,
                 poseLibraryThumbUrl = poseLibraryThumbUrl,
                 onCapture = {
-                    viewModel.capturePhoto(context) { ok ->
-                        Toast.makeText(
-                            context,
-                            if (ok) "已保存到应用相册" else "拍照失败，请看 Logcat: PoseCamera",
-                            Toast.LENGTH_SHORT,
-                        ).show()
+                    viewModel.capturePhoto(context) { ok, withLive ->
+                        val msg = when {
+                            !ok -> "拍照失败，请看 Logcat: PoseCamera"
+                            withLive -> "已保存照片与实况到应用相册"
+                            else -> "已保存到应用相册"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     }
                 },
-                onOpenPoseLibrary = viewModel::toggleLibrary,
+                onOpenPoseLibrary = onNavigateToPoseLibrary,
                 onOpenAlbum = onNavigateToAlbum,
             )
-        }
-
-        if (uiState.showLibrary) {
-            ModalBottomSheet(
-                onDismissRequest = viewModel::toggleLibrary,
-                containerColor = Color(0xFF1E1E1E),
-                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            ) {
-                PoseLibraryContent(
-                    categories = uiState.categories,
-                    posesByCategory = uiState.posesByCategory,
-                    isPremium = uiState.isPremium,
-                    onSelectPose = viewModel::selectPose,
-                    onLockedPoseTapped = onNavigateToLogin,
-                )
-            }
         }
     }
 }
@@ -778,129 +793,6 @@ private fun GridOverlay() {
         drawLine(color, Offset(2 * w / 3f, 0f), Offset(2 * w / 3f, h), stroke)
         drawLine(color, Offset(0f, h / 3f), Offset(w, h / 3f), stroke)
         drawLine(color, Offset(0f, 2 * h / 3f), Offset(w, 2 * h / 3f), stroke)
-    }
-}
-
-@Composable
-private fun PoseLibraryContent(
-    categories: List<String>,
-    posesByCategory: Map<String, List<Pose>>,
-    isPremium: Boolean,
-    onSelectPose: (Pose) -> Unit,
-    onLockedPoseTapped: () -> Unit,
-) {
-    var selectedCategory by remember(categories) {
-        mutableStateOf(categories.firstOrNull().orEmpty())
-    }
-
-    val chipColors = FilterChipDefaults.filterChipColors(
-        labelColor = Color.White,
-        selectedLabelColor = Color.White,
-        containerColor = Color(0xFF333333),
-        selectedContainerColor = Color(0xFF4CAF50),
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 260.dp)
-            .navigationBarsPadding(),
-    ) {
-        if (categories.isEmpty()) {
-            Text(
-                text = "暂无 Pose 数据。\n" +
-                    "请确认：电脑已运行 API；手机已 adb reverse；\n" +
-                    "数据库有 poses 记录。打开本抽屉时会自动再同步一次。\n" +
-                    "看 Logcat 过滤标签：PoseCamera",
-                color = Color.White.copy(alpha = 0.9f),
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-            )
-        } else {
-            LazyRow(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(categories) { cat ->
-                    FilterChip(
-                        selected = cat == selectedCategory,
-                        onClick = { selectedCategory = cat },
-                        label = { Text(cat, fontSize = 13.sp) },
-                        colors = chipColors,
-                    )
-                }
-            }
-
-            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
-
-            val poses = posesByCategory[selectedCategory].orEmpty()
-            if (poses.isEmpty()) {
-                Text(
-                    text = "「$selectedCategory」下暂无模板",
-                    color = Color.White.copy(alpha = 0.75f),
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
-                )
-            } else {
-                LazyRow(
-                    modifier = Modifier.padding(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(poses, key = { it.id }) { pose ->
-                        PoseThumbnailItem(
-                            pose = pose,
-                            isUnlocked = isPremium || !pose.isPremium,
-                            onSelect = {
-                                if (isPremium || !pose.isPremium) onSelectPose(pose) else onLockedPoseTapped()
-                            },
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-        }
-    }
-}
-
-@Composable
-private fun PoseThumbnailItem(
-    pose: Pose,
-    isUnlocked: Boolean,
-    onSelect: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .size(80.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF2A2A2A))
-            .clickable(onClick = onSelect),
-    ) {
-        AsyncImage(
-            model = pose.thumbnailUrl,
-            contentDescription = null,
-            modifier = Modifier.fillMaxSize(),
-            alpha = if (isUnlocked) 1f else 0.45f,
-        )
-        if (!isUnlocked) {
-            Box(
-                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("🔒", fontSize = 20.sp)
-            }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color(0xFF4CAF50))
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-            ) {
-                Text("高级", color = Color.White, fontSize = 9.sp)
-            }
-        }
     }
 }
 

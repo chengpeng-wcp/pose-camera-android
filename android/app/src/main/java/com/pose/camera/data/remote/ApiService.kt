@@ -21,6 +21,15 @@ interface ApiService {
     @GET("api/v1/categories")
     suspend fun getCategories(): List<CategoryDto>
 
+    @GET("api/v1/pose-library/facets")
+    suspend fun getPoseLibraryFacets(): PoseLibraryFacetsResponse
+
+    @GET("api/v1/pose-library/poses")
+    suspend fun getPoseLibraryPoses(
+        @Query("tab") tab: String,
+        @Query("value") value: String,
+    ): PoseLibraryPosesResponse
+
     @POST("api/v1/auth/register")
     suspend fun register(@Body body: RegisterRequest): AuthResponse
 

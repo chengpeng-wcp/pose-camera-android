@@ -80,11 +80,10 @@ debug 构建通过 **`src/debug/AndroidManifest.xml`** 合并开启 **`usesClear
 
 ### 2.4 不接后端时的示例 Pose（可选）
 
-debug 默认 **`USE_LOCAL_POSE_ASSETS=true`**：会用内置 `LocalPoseDevSeed` 把示例 Pose 写入 Room，图库可离线看缩略图。  
-若要强制走接口数据，在 **`android/local.properties`** 写：
+debug **默认走接口**（`USE_LOCAL_POSE_ASSETS=false`）。无后端、要用内置示例图时，在 **`android/local.properties`** 写：
 
 ```properties
-pose.debug.localPoses=false
+pose.debug.localPoses=true
 ```
 
 ---
@@ -105,6 +104,7 @@ adb logcat -s PoseCamera:D OkHttp:D *:S
 |------|------|
 | `CLEARTEXT ... not permitted` | 确认安装的是 **debug** 包；或检查是否误装 release。 |
 | 同步失败、图库空 | 查 `PoseCamera` / `OkHttp` 日志；确认 API 已启动、`adb reverse` 或 `pose.debug.baseUrl` 正确。 |
+| `unexpected end of stream`（连 `127.0.0.1:3001`） | 真机重插 USB 后需再执行 **`adb reverse tcp:3001 tcp:3001`**；模拟器用 **`pose.debug.baseUrl=http://10.0.2.2:3001/`**；确认本机 **`pnpm api:dev`** 与 Docker（Postgres/Redis）正常。debug 客户端已对本地请求加 **`Connection: close`** 减轻半开连接复用问题。 |
 | 数据库无业务数据 | 用 admin 录入 / 直接往 Postgres 写数据；或暂时依赖内置 `LocalPoseDevSeed`。 |
 
 ---

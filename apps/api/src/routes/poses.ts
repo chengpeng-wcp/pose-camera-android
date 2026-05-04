@@ -1,5 +1,5 @@
 import { FastifyPluginAsync } from 'fastify'
-import { Level } from '@prisma/client'
+import { Level, Prisma, type Pose } from '@prisma/client'
 
 interface PosesQuery {
   category?: string
@@ -8,8 +8,64 @@ interface PosesQuery {
   pageSize?: number
 }
 
+type LibraryTab = 'scene' | 'style' | 'shot' | 'people'
+
+const LIBRARY_TABS: { id: LibraryTab; label: string }[] = [
+  { id: 'scene', label: '热门场景' },
+  { id: 'style', label: '风格气质' },
+  { id: 'shot', label: '拍摄景别' },
+  { id: 'people', label: '拍摄人数' },
+]
+
+function sortZh(a: string, b: string) {
+  return a.localeCompare(b, 'zh-Hans-CN')
+}
+
+function buildFacetOptions(poses: Pick<Pose, 'category' | 'subcategory' | 'tags'>[]) {
+  const scene = new Set<string>()
+  const style = new Set<string>()
+  const shot = new Set<string>()
+  const people = new Set<string>()
+  for (const p of poses) {
+    if (p.category) scene.add(p.category)
+    if (p.subcategory) style.add(p.subcategory)
+    if (p.tags[0]) shot.add(p.tags[0])
+    if (p.tags[2]) people.add(p.tags[2])
+  }
+  return {
+    scene: [...scene].sort(sortZh),
+    style: [...style].sort(sortZh),
+    shot: [...shot].sort(sortZh),
+    people: [...people].sort(sortZh),
+  }
+}
+
+const LIBRARY_POSE_TAKE = 500
+
 interface UpdatesQuery {
   since?: string
+}
+
+async function redisGet(server: { redis: { get: (k: string) => Promise<string | null> }; log: { warn: (o: object) => void } }, key: string) {
+  try {
+    return await server.redis.get(key)
+  } catch (e) {
+    server.log.warn({ err: e, key, message: 'redis get failed' })
+    return null
+  }
+}
+
+async function redisSetex(
+  server: { redis: { setex: (k: string, ttl: number, v: string) => Promise<unknown> }; log: { warn: (o: object) => void } },
+  key: string,
+  ttl: number,
+  value: string,
+) {
+  try {
+    await server.redis.setex(key, ttl, value)
+  } catch (e) {
+    server.log.warn({ err: e, key, message: 'redis setex failed' })
+  }
 }
 
 export const posesRoutes: FastifyPluginAsync = async (server) => {
@@ -35,7 +91,7 @@ export const posesRoutes: FastifyPluginAsync = async (server) => {
       }
 
       const cacheKey = `poses:${JSON.stringify({ category, level, page, pageSize })}`
-      const cached = await server.redis.get(cacheKey)
+      const cached = await redisGet(server, cacheKey)
       if (cached) return JSON.parse(cached)
 
       const [poses, total] = await server.prisma.$transaction([
@@ -49,7 +105,7 @@ export const posesRoutes: FastifyPluginAsync = async (server) => {
       ])
 
       const result = { data: poses, total, page, pageSize }
-      await server.redis.setex(cacheKey, 300, JSON.stringify(result))
+      await redisSetex(server, cacheKey, 300, JSON.stringify(result))
       return result
     },
   })
@@ -78,7 +134,7 @@ export const posesRoutes: FastifyPluginAsync = async (server) => {
 
   server.get('/categories', {
     handler: async () => {
-      const cached = await server.redis.get('categories')
+      const cached = await redisGet(server, 'categories')
       if (cached) return JSON.parse(cached)
 
       const categories = await server.prisma.pose.groupBy({
@@ -92,8 +148,86 @@ export const posesRoutes: FastifyPluginAsync = async (server) => {
         count: c._count.id,
       }))
 
-      await server.redis.setex('categories', 600, JSON.stringify(result))
+      await redisSetex(server, 'categories', 600, JSON.stringify(result))
       return result
     },
   })
+
+  server.get('/pose-library/facets', {
+    handler: async () => {
+      const cacheKey = 'pose-library:facets'
+      const cached = await redisGet(server, cacheKey)
+      if (cached) return JSON.parse(cached)
+
+      const poses = await server.prisma.pose.findMany({
+        select: { category: true, subcategory: true, tags: true },
+      })
+      const facetOptions = buildFacetOptions(poses)
+      const result = {
+        tabs: LIBRARY_TABS,
+        facetOptions,
+      }
+      await redisSetex(server, cacheKey, 600, JSON.stringify(result))
+      return result
+    },
+  })
+
+  server.get<{ Querystring: { tab?: LibraryTab; value?: string } }>(
+    '/pose-library/poses',
+    {
+      schema: {
+        querystring: {
+          type: 'object',
+          required: ['tab', 'value'],
+          properties: {
+            tab: { type: 'string', enum: ['scene', 'style', 'shot', 'people'] },
+            value: { type: 'string', minLength: 1 },
+          },
+        },
+      },
+      handler: async (request) => {
+        const tab = request.query.tab!
+        const value = request.query.value!
+        const orderBy = [{ sortOrder: 'asc' as const }, { createdAt: 'desc' as const }]
+        const take = LIBRARY_POSE_TAKE
+
+        let data: Pose[]
+        switch (tab) {
+          case 'scene':
+            data = await server.prisma.pose.findMany({
+              where: { category: value },
+              orderBy,
+              take,
+            })
+            break
+          case 'style':
+            data = await server.prisma.pose.findMany({
+              where: { subcategory: value },
+              orderBy,
+              take,
+            })
+            break
+          case 'shot':
+            data = await server.prisma.$queryRaw<Pose[]>(Prisma.sql`
+              SELECT * FROM "poses"
+              WHERE cardinality("tags") >= 1 AND "tags"[1] = ${value}
+              ORDER BY "sortOrder" ASC, "createdAt" DESC
+              LIMIT ${Prisma.raw(String(take))}
+            `)
+            break
+          case 'people':
+            data = await server.prisma.$queryRaw<Pose[]>(Prisma.sql`
+              SELECT * FROM "poses"
+              WHERE cardinality("tags") >= 3 AND "tags"[3] = ${value}
+              ORDER BY "sortOrder" ASC, "createdAt" DESC
+              LIMIT ${Prisma.raw(String(take))}
+            `)
+            break
+          default:
+            data = []
+        }
+        return { data }
+      },
+    },
+  )
 }

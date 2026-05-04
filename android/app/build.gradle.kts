@@ -38,11 +38,11 @@ android {
             val fromFile = localProperties.getProperty("pose.debug.baseUrl")?.trim()?.takeIf { it.isNotEmpty() }
             val base = (fromFile ?: "http://127.0.0.1:3001/").let { if (it.endsWith("/")) it else "$it/" }
             buildConfigField("String", "BASE_URL", "\"$base\"")
-            // 不接 OSS / 后端时用内置示例图。关闭：local.properties 写 pose.debug.localPoses=false
+            // 默认走后端 API；无后端调试内置图时：local.properties 写 pose.debug.localPoses=true
             val localPoses = localProperties.getProperty("pose.debug.localPoses")?.trim()?.lowercase()
             val useLocal = when (localPoses) {
-                "false", "0", "no" -> false
-                else -> true
+                "true", "1", "yes" -> true
+                else -> false
             }
             buildConfigField("boolean", "USE_LOCAL_POSE_ASSETS", "$useLocal")
         }
@@ -80,6 +80,7 @@ dependencies {
     implementation(libs.camerax.camera2)
     implementation(libs.camerax.lifecycle)
     implementation(libs.camerax.view)
+    implementation(libs.camerax.video)
 
     // Hilt
     implementation(libs.hilt.android)

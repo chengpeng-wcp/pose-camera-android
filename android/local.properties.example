@@ -6,5 +6,5 @@
 #
 # 默认 http://127.0.0.1:3001/ 适用于真机 + adb reverse tcp:3001 tcp:3001
 #
-# 不接后端、不要内置示例 Pose 时（强制走接口）：
-# pose.debug.localPoses=false
+# 默认已走后端 API。无后端、要用内置示例 Pose 时：
+# pose.debug.localPoses=true

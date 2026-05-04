@@ -1,5 +1,8 @@
 package com.pose.camera.ui.camera
 
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.view.Choreographer
 import android.content.Context
 import android.hardware.camera2.CameraCharacteristics
@@ -15,6 +18,13 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.core.ZoomState
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
@@ -39,7 +49,6 @@ data class CameraUiState(
     val isFrontCamera: Boolean = false,
     val flashMode: Int = ImageCapture.FLASH_MODE_OFF,
     val showGrid: Boolean = true,
-    val showLibrary: Boolean = false,
     val isPremium: Boolean = false,
     val categories: List<String> = emptyList(),
     val posesByCategory: Map<String, List<Pose>> = emptyMap(),
@@ -68,6 +77,9 @@ class CameraViewModel @Inject constructor(
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
 
     private var imageCapture: ImageCapture? = null
+    private var videoCapture: VideoCapture<Recorder>? = null
+    private var activeRecording: Recording? = null
+    private val captureHandler = Handler(Looper.getMainLooper())
     private var camera: Camera? = null
     private var zoomStateObserver: Observer<ZoomState>? = null
     private var observedZoomLiveData: LiveData<ZoomState>? = null
@@ -102,6 +114,9 @@ class CameraViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        activeRecording?.stop()
+        activeRecording = null
+        captureHandler.removeCallbacksAndMessages(null)
         choreographer.removeFrameCallback(zoomFrameCallback)
         clearZoomObservation()
         super.onCleared()
@@ -181,6 +196,16 @@ class CameraViewModel @Inject constructor(
             imageCapture = capture
 
             val s = _uiState.value
+            val videoCap = if (s.livePhotoUiOn && !s.isFrontCamera) {
+                val recorder = Recorder.Builder()
+                    .setQualitySelector(QualitySelector.from(Quality.SD))
+                    .build()
+                VideoCapture.withOutput(recorder).also { videoCapture = it }
+            } else {
+                videoCapture = null
+                null
+            }
+
             val selector = when {
                 s.isFrontCamera -> CameraSelector.DEFAULT_FRONT_CAMERA
                 s.useUltraWideBack && ultraWideBackSelector != null -> ultraWideBackSelector!!
@@ -191,7 +216,11 @@ class CameraViewModel @Inject constructor(
             runCatching {
                 clearZoomObservation()
                 provider.unbindAll()
-                camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                camera = if (videoCap != null) {
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, capture, videoCap)
+                } else {
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                }
                 val cam = camera ?: error("camera null after bind")
                 val obs = Observer<ZoomState> { zs ->
                     minZoomRatio = zs.minZoomRatio
@@ -227,17 +256,22 @@ class CameraViewModel @Inject constructor(
                 Log.d(TAG, "Camera bound, imageCapture ready")
             }.onFailure { e ->
                 imageCapture = null
+                videoCapture = null
                 Log.e(TAG, "bindToLifecycle failed", e)
                 _uiState.update { it.copy(isCameraReady = false) }
             }
         }, ContextCompat.getMainExecutor(previewView.context))
     }
 
-    fun capturePhoto(context: Context, onResult: (Boolean) -> Unit) {
+    fun capturePhoto(context: Context, onResult: (Boolean, Boolean) -> Unit) {
         val capture = imageCapture
         if (capture == null) {
             Log.w(TAG, "capturePhoto: imageCapture is null (camera not ready yet)")
-            onResult(false)
+            onResult(false, false)
+            return
+        }
+        if (useLiveVideo()) {
+            captureLivePhoto(context, capture, onResult)
             return
         }
         _uiState.update { it.copy(isCapturing = true) }
@@ -251,7 +285,7 @@ class CameraViewModel @Inject constructor(
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                     Log.d(TAG, "Photo saved (app private): ${file.absolutePath}")
                     _uiState.update { it.copy(isCapturing = false) }
-                    onResult(true)
+                    onResult(true, false)
                 }
 
                 override fun onError(e: ImageCaptureException) {
@@ -261,14 +295,118 @@ class CameraViewModel @Inject constructor(
                         e,
                     )
                     _uiState.update { it.copy(isCapturing = false) }
-                    onResult(false)
+                    onResult(false, false)
                 }
             },
         )
     }
 
-    fun flipCamera() = _uiState.update {
-        it.copy(isFrontCamera = !it.isFrontCamera, useUltraWideBack = false)
+    private fun useLiveVideo(): Boolean {
+        val s = _uiState.value
+        return s.livePhotoUiOn && videoCapture != null && !s.isFrontCamera
+    }
+
+    private fun captureLivePhoto(
+        context: Context,
+        capture: ImageCapture,
+        onResult: (Boolean, Boolean) -> Unit,
+    ) {
+        val vc = videoCapture ?: run {
+            capturePhotoStillOnly(context, capture, onResult)
+            return
+        }
+        val ts = System.currentTimeMillis()
+        val (jpg, mp4) = appCaptureRepository.createLiveCapturePair(ts)
+        mp4.delete()
+        _uiState.update { it.copy(isCapturing = true) }
+        val exec = ContextCompat.getMainExecutor(context)
+        val recording = try {
+            vc.output
+                .prepareRecording(context, FileOutputOptions.Builder(mp4).build())
+                .start(exec) { event ->
+                    if (event is VideoRecordEvent.Finalize && event.hasError()) {
+                        Log.e(TAG, "Video finalize error=${event.error} cause=${event.cause}")
+                    }
+                }
+        } catch (e: Exception) {
+            Log.e(TAG, "prepareRecording failed", e)
+            _uiState.update { it.copy(isCapturing = false) }
+            onResult(false, true)
+            return
+        }
+        activeRecording = recording
+        val recordStart = SystemClock.elapsedRealtime()
+        val totalMs = 3200L
+        val shutterDelayMs = 380L
+        val failsafeMs = totalMs + shutterDelayMs + 1200L
+
+        val stopRecording: (Recording) -> Unit = { rec ->
+            runCatching { rec.stop() }
+            if (activeRecording === rec) activeRecording = null
+        }
+
+        captureHandler.postDelayed({
+            capture.takePicture(
+                ImageCapture.OutputFileOptions.Builder(jpg).build(),
+                exec,
+                object : ImageCapture.OnImageSavedCallback {
+                    override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                        val elapsed = SystemClock.elapsedRealtime() - recordStart
+                        val remaining = (totalMs - elapsed).coerceAtLeast(400L)
+                        captureHandler.postDelayed({
+                            stopRecording(recording)
+                            _uiState.update { it.copy(isCapturing = false) }
+                            onResult(true, true)
+                        }, remaining)
+                    }
+
+                    override fun onError(e: ImageCaptureException) {
+                        Log.e(TAG, "live takePicture failed", e)
+                        stopRecording(recording)
+                        _uiState.update { it.copy(isCapturing = false) }
+                        mp4.delete()
+                        onResult(false, true)
+                    }
+                },
+            )
+        }, shutterDelayMs)
+
+        captureHandler.postDelayed({
+            if (activeRecording === recording) stopRecording(recording)
+        }, failsafeMs)
+    }
+
+    private fun capturePhotoStillOnly(
+        context: Context,
+        capture: ImageCapture,
+        onResult: (Boolean, Boolean) -> Unit,
+    ) {
+        _uiState.update { it.copy(isCapturing = true) }
+        val file = appCaptureRepository.createNewCaptureFile()
+        capture.takePicture(
+            ImageCapture.OutputFileOptions.Builder(file).build(),
+            ContextCompat.getMainExecutor(context),
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    _uiState.update { it.copy(isCapturing = false) }
+                    onResult(true, false)
+                }
+
+                override fun onError(e: ImageCaptureException) {
+                    _uiState.update { it.copy(isCapturing = false) }
+                    onResult(false, false)
+                }
+            },
+        )
+    }
+
+    fun flipCamera() {
+        activeRecording?.stop()
+        activeRecording = null
+        captureHandler.removeCallbacksAndMessages(null)
+        _uiState.update {
+            it.copy(isFrontCamera = !it.isFrontCamera, useUltraWideBack = false)
+        }
     }
 
     fun pinchZoom(scaleFactor: Float) {
@@ -307,25 +445,16 @@ class CameraViewModel @Inject constructor(
 
     fun toggleGrid() = _uiState.update { it.copy(showGrid = !it.showGrid) }
 
-    fun toggleLivePhotoUi() = _uiState.update { it.copy(livePhotoUiOn = !it.livePhotoUiOn) }
+    fun toggleLivePhotoUi() {
+        activeRecording?.stop()
+        activeRecording = null
+        captureHandler.removeCallbacksAndMessages(null)
+        _uiState.update { it.copy(livePhotoUiOn = !it.livePhotoUiOn) }
+    }
 
     fun toggleTimerUi() = _uiState.update { it.copy(timerUiOn = !it.timerUiOn) }
 
-    fun toggleLibrary() {
-        val willShow = !_uiState.value.showLibrary
-        _uiState.update { it.copy(showLibrary = willShow) }
-        if (willShow) {
-            val s = _uiState.value
-            val poseCount = s.posesByCategory.values.sumOf { it.size }
-            Log.d(TAG, "Pose library open: categories=${s.categories.size} poses=$poseCount")
-            viewModelScope.launch {
-                runCatching { poseRepository.syncPoses() }
-                    .onFailure { Log.e(TAG, "sync on library open failed", it) }
-            }
-        }
-    }
-
-    fun selectPose(pose: Pose?) = _uiState.update { it.copy(selectedPose = pose, showLibrary = false) }
+    fun selectPose(pose: Pose?) = _uiState.update { it.copy(selectedPose = pose) }
     fun canSelectPose(pose: Pose) = !pose.isPremium || _uiState.value.isPremium
 
     fun setZoom(ratio: Float) {

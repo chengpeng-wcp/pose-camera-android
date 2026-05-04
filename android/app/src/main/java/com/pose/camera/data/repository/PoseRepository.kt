@@ -65,6 +65,11 @@ class PoseRepository @Inject constructor(
         }
     }
 
+    suspend fun fetchPoseLibraryFacets() = runCatching { apiService.getPoseLibraryFacets() }
+
+    suspend fun fetchPoseLibraryPoses(tab: String, value: String) =
+        runCatching { apiService.getPoseLibraryPoses(tab, value).data }
+
     private fun PoseEntity.toDomain() = Pose(
         id = id,
         category = category,

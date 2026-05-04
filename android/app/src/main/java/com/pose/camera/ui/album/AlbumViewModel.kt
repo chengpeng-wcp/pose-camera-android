@@ -83,7 +83,16 @@ class AlbumViewModel @Inject constructor(
 
     fun exportFiles(files: Collection<File>): Int {
         var ok = 0
-        files.forEach { if (appCaptureRepository.exportToPublicPictures(it)) ok++ }
+        for (f in files) {
+            if (appCaptureRepository.exportToPublicPictures(f)) ok++
+            if (f.extension.equals("jpg", ignoreCase = true)) {
+                val parent = f.parentFile ?: continue
+                val live = File(parent, "${f.nameWithoutExtension}_live.mp4")
+                if (live.exists() && appCaptureRepository.exportToPublicPictures(live)) ok++
+            }
+        }
         return ok
     }
+
+    fun hasLivePhoto(jpg: File): Boolean = appCaptureRepository.liveVideoForPhoto(jpg) != null
 }

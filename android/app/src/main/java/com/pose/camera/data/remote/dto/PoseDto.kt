@@ -1,6 +1,8 @@
 package com.pose.camera.data.remote.dto
 
 import com.google.gson.annotations.SerializedName
+import com.pose.camera.domain.model.Pose
+import com.pose.camera.domain.model.PoseLevel
 
 data class PoseDto(
     val id: String,
@@ -30,4 +32,16 @@ data class PoseUpdatesResponse(
 data class CategoryDto(
     val name: String,
     val count: Int,
+)
+
+fun PoseDto.toDomain() = Pose(
+    id = id,
+    category = category,
+    subcategory = subcategory,
+    level = if (level == "PREMIUM") PoseLevel.PREMIUM else PoseLevel.BASIC,
+    thumbnailUrl = thumbnailUrl,
+    overlayUrl = overlayUrl,
+    tags = tags,
+    sortOrder = sortOrder,
+    isPremium = isPremium,
 )
